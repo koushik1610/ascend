@@ -469,11 +469,14 @@ class Handler(BaseHTTPRequestHandler):
             import apply
             import jobqueue
             pid, action = str(body.get("posting_id", "")), str(body.get("action", ""))
-            if action not in ("approved", "rejected", "applied"):
+            if action not in ("approved", "rejected", "applied", "override"):
                 return self._send(400, {"error": "the hub can approve, reject or mark a job applied"})
             try:
                 # "I submitted it" goes through the apply log, so the day's count and reply rates see it.
-                entry = apply.record(ws, pid, "submitted") if action == "applied" else jobqueue.set_state(ws, pid, action, via_hub=True)
+                if action == "override":    # the owner's own reason for building despite a hard-rule stop
+                    entry = jobqueue.override(ws, pid, body.get("reason"), via_hub=True)
+                else:
+                    entry = apply.record(ws, pid, "submitted") if action == "applied" else jobqueue.set_state(ws, pid, action, via_hub=True)
             except (ValueError, apply.Refused) as e:
                 return self._send(400, {"error": str(e)})
             except KeyError:

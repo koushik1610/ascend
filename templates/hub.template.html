@@ -136,12 +136,16 @@ if (D.run) {
 const ACTIONABLE = new Set(["matched", "needs-you", "queued"]);
 function queueRow(q) {
   const role = /^https:\/\//i.test(q.url || "") ? `<a href="${safeUrl(q.url)}" target="_blank" rel="noopener noreferrer">${esc(q.title)}</a>` : esc(q.title);
-  const detail = [q.why, (q.gaps || []).length ? "Gaps: " + q.gaps.join("; ") : "", (q.reasons || []).join("; ")].filter(Boolean).join(" · ");
+  const detail = [q.why, (q.gaps || []).length ? "Gaps: " + q.gaps.join("; ") : "", (q.reasons || []).join("; "),
+                  (q.stop || []).length ? "Stopped by your hard rules: " + q.stop.join("; ") : "",
+                  q.override ? `You overrode a stop on ${q.override.date}: ${q.override.reason}` : ""].filter(Boolean).join(" · ");
   let acts = "";
   if (S && q.posting_id && ACTIONABLE.has(q.status))
     acts = `<button class="act" data-id="${esc(q.posting_id)}" data-a="approved">Approve</button> <button class="act" data-id="${esc(q.posting_id)}" data-a="rejected">Reject</button>`;
   else if (S && q.posting_id && q.status === "approved")
     acts = `<button class="act" data-id="${esc(q.posting_id)}" data-a="sheet">Apply</button>`;
+  if (S && q.posting_id && (q.stop || []).length)
+    acts += ` <button class="act" data-id="${esc(q.posting_id)}" data-a="override">Override stop</button>`;
   return `<tr><td>${esc(q.nn || "")}</td><td>${esc(q.company)}</td><td>${role}${detail ? `<div class="sub">${esc(detail)}</div>` : ""}</td><td>${esc(q.fit == null ? "" : q.fit)}</td><td><span class="tag t-${esc(q.status)}">${esc(q.status)}</span></td><td>${acts}</td></tr>`;
 }
 $("queueRows").innerHTML = D.queue.length ? D.queue.map(queueRow).join("") : `<tr><td colspan="6" class="empty">No queued jobs yet.</td></tr>`;
@@ -169,10 +173,16 @@ document.querySelector("#queue").addEventListener("click", ev => {
   }
   // Approving and recording a send are yours alone: each asks before it is saved.
   if (CONFIRM[b.dataset.a] && !confirm(CONFIRM[b.dataset.a])) return;
+  let reason;
+  if (b.dataset.a === "override") {
+    reason = (prompt("Why build this pack although it breaks your rule? Your reason and today's date are saved.") || "").trim();
+    if (!reason) return;
+  }
   b.disabled = true;
-  post("/api/queue", {posting_id: b.dataset.id, action: b.dataset.a}).then(r => {
+  post("/api/queue", {posting_id: b.dataset.id, action: b.dataset.a, reason}).then(r => {
       if (b.dataset.a === "applied") { $("sheet").innerHTML = r.ok ? "Recorded as applied." : esc(r.error || "not saved"); return; }
       const row = b.closest("tr");
+      if (r.ok && b.dataset.a === "override") { b.outerHTML = `<div class="sub">Override saved. Run the pack build again.</div>`; return; }
       if (r.ok) { row.querySelector(".tag").textContent = r.state; row.querySelector(".tag").className = "tag t-" + r.state; row.lastElementChild.innerHTML = ""; }
       else { b.disabled = false; row.lastElementChild.insertAdjacentHTML("beforeend", `<div class="sub">${esc(r.error || "not saved")}</div>`); }
     });

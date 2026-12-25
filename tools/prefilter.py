@@ -3,6 +3,9 @@
 
   python3 tools/prefilter.py run WS [--json]
 
+The same rules check one posting before a pack is built: `gate` below, run by
+`python3 tools/jobqueue.py check`.
+
 Applies the filters in workspace/<name>/data/sources.json to every posting the finder has stored and
 appends one row per posting to data/candidates.jsonl: passed or not, why, and the share of the user's
 keywords the posting mentions. Only survivors are worth a model's time (Phase 27 scores them), so this
@@ -74,48 +77,91 @@ def evaluate(posting, filters, applied):
     """applied: (company_key, normalized_title) pairs already sent."""
     title, text = posting.get("title", ""), posting.get("text", "")
     loc = (posting.get("location") or "").lower()
-    reasons, ok = [], True
+    reasons, hits, ok = [], [], True
 
-    def fail(why):
+    def fail(why, rule, setting, broken_by):
+        """broken_by is the posting's own text that breaks the rule."""
         nonlocal ok
         ok = False
         reasons.append(why)
+        hits.append({"rule": rule, "setting": setting, "text": str(broken_by), "why": why})
 
     if filters.get("title_include") and not _any(filters["title_include"], title):
-        fail("title does not match your target titles")
+        fail("title does not match your target titles", "title_include", ", ".join(filters["title_include"]), title)
     hit = _any(filters.get("title_exclude"), title)
     if hit:
-        fail(f"excluded title ({hit})")
+        fail(f"excluded title ({hit})", "title_exclude", hit, title)
     if filters.get("seniority") and not _any(filters["seniority"], title):
-        fail("seniority not in your targets")
+        fail("seniority not in your targets", "seniority", ", ".join(filters["seniority"]), title)
     if filters.get("remote_only"):
         remote = posting.get("remote")
         if remote is None and "remote" not in loc and REMOTE_IN_TEXT.search(text[:4000]):
             reasons.append("remote per the description (the board does not flag it)")
         elif remote is False or (remote is None and "remote" not in loc):
-            fail(f"not remote ({posting.get('location') or 'location not stated'})")
+            fail(f"not remote ({posting.get('location') or 'location not stated'})", "remote_only", "true",
+                 posting.get("location") or ("the board marks it not remote" if remote is False else ""))
     if filters.get("locations") and not location_ok(loc, filters["locations"]):
-        fail(f"location outside your list ({posting.get('location') or 'not stated'})")
+        fail(f"location outside your list ({posting.get('location') or 'not stated'})", "locations",
+             ", ".join(filters["locations"]), posting.get("location") or "")
     floor = filters.get("comp_floor")
     if floor:
         top = posting.get("comp_max") or posting.get("comp_min")
         if top is None:
             reasons.append("comp unknown")
         elif top < floor:
-            fail(f"pay below your floor (tops out at {top:,})")
+            fail(f"pay below your floor (tops out at {top:,})", "comp_floor", f"{floor:,}", f"pay tops out at {top:,}")
     blob = f"{title}\n{text}".lower()
     kw = next((k for k in filters.get("exclude_keywords", []) or [] if k.lower() in blob), None)
     if kw:
-        fail(f"excluded keyword: {kw}")
-    if any(pipeline._same_company_key(company_key(posting.get("company")), company_key(b))
-           for b in filters.get("blocklist", []) or []):
-        fail("company on your blocklist")
+        line = next((x for x in f"{title}\n{text}".splitlines() if kw.lower() in x.lower()), kw)
+        at = line.lower().find(kw.lower())
+        fail(f"excluded keyword: {kw}", "exclude_keywords", kw, line[max(0, at - 80):at + len(kw) + 80].strip())
+    blocked = next((b for b in filters.get("blocklist", []) or []
+                    if pipeline._same_company_key(company_key(posting.get("company")), company_key(b))), None)
+    if blocked:
+        fail("company on your blocklist", "blocklist", blocked, posting.get("company"))
     key, ntitle = company_key(posting.get("company")), pipeline.normalize_title(title)
     if any(t == ntitle and pipeline._same_company_key(key, c) for c, t in applied):
-        fail("already applied")
+        fail("already applied", "already_applied", "one application per role", f"{posting.get('company')}, {title}")
     keywords = [k.lower() for k in filters.get("keywords", []) or []]
     overlap = round(sum(1 for k in keywords if k in blob) / len(keywords), 3) if keywords else 0.0
-    return {"passed": ok, "reasons": reasons, "keyword_overlap": overlap}
+    return {"passed": ok, "reasons": reasons, "keyword_overlap": overlap, "hits": hits}
+
+
+# A word or a grade in a title that states a level. A role name such as "Product Manager" states none.
+NOT_A_LEVEL = re.compile(r"\b(member of (the )?technical staff|(product|program|project|account) manager)\b", re.I)
+LEVEL = re.compile(r"\b(intern|internship|apprentice|trainee|graduate|new grad|entry[- ]level|junior|jr|associate|"
+                   r"mid[- ]?level|senior|sr|staff|principal|distinguished|fellow|lead|manager|mgr|director|head|"
+                   r"vp|vice president|chief|i{1,3}|iv|v|vi|(l|ic|e|sde|swe|level)[- ]?[1-9])\b|"
+                   r"\s[1-6](?=\s*($|[,(|-]))", re.I)
+
+
+def gate(posting, filters, applied):
+    """One posting against the user's hard rules, by `evaluate`: "pass", "stop" or "ask" (the owner).
+
+    A rule the posting is silent about is a question, never a stop: there is no text that breaks it.
+    With no rules written, nothing was checked, so that asks too."""
+    rules = ("title_include", "title_exclude", "seniority", "remote_only", "locations", "comp_floor",
+             "exclude_keywords", "blocklist")
+    r = evaluate(posting, filters, applied)
+    title = (posting.get("title") or "").strip()
+    stop, ask = [], []
+    if not any(filters.get(k) for k in rules):
+        ask.append("no hard rules are written in data/sources.json, so only past applications were checked")
+    for h in r["hits"]:
+        if h["rule"] == "seniority" and not LEVEL.search(NOT_A_LEVEL.sub(" ", title)):
+            ask.append(f'the title "{title}" states no level, and your seniority rule is {h["setting"]}')
+        elif not h["text"].strip():
+            ask.append(f"the posting does not say enough to judge your {h['rule']} rule ({h['setting']})")
+        else:
+            stop.append(h)
+    rule = filters.get("seniority")
+    bare = NOT_A_LEVEL.sub(" ", title)
+    if rule and _any(rule, title) and not _any(rule, bare) and not LEVEL.search(bare):
+        # "Member of Technical Staff" matches a staff rule by its wording only.
+        ask.append(f'the title "{title}" states no level, and your seniority rule is {", ".join(rule)}')
+    notes = [x for x in r["reasons"] if x not in {h["why"] for h in r["hits"]}]
+    return {"result": "stop" if stop else "ask" if ask else "pass", "hits": stop, "questions": ask, "notes": notes}
 
 
 def run(ws):
@@ -146,6 +192,7 @@ def run(ws):
             r = dict(r, passed=False, reasons=[f"same role as {passing[role]} (another location)"] + r["reasons"])
         elif r["passed"]:
             passing[role] = p.get("id")
+        r.pop("hits", None)                     # for `gate`; a stored row keeps the reasons only
         d.append_jsonl(dd / "candidates.jsonl",
                        dict(r, posting_id=p.get("id"), role_key=role, filters_hash=fhash, evaluated_at=now))
         out["evaluated"] += 1

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import date
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -51,6 +52,114 @@ class RoleText(unittest.TestCase):
         t = "Responsibilities " + "build things. " * 300 + "Requirements: 8+ years of Go and Kubernetes."
         self.assertIn("8+ years of Go", jobqueue.budget_text(t))
         self.assertLessEqual(len(jobqueue.budget_text(t)), jobqueue.TEXT_BUDGET + 10)
+
+
+class HardRuleGate(unittest.TestCase):
+    """The check Phase 5 runs on one posting before it tailors anything. Every posting here is invented."""
+
+    RULES = {"seniority": [r"\b(staff)\b"]}
+
+    def setUp(self):
+        import _data as d
+        self.td = tempfile.TemporaryDirectory()
+        self.ws = make_ws(self.td.name, [])
+        d.write_json_atomic(self.ws / "data" / "sources.json", {"filters": self.RULES})
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def posting(self, title, **kw):
+        path = self.ws / "data" / "posting.json"
+        path.write_text(json.dumps(dict({"company": "Acme", "title": title, "text": "Build things."}, **kw)),
+                        encoding="utf-8")
+        return str(path)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(REPO / "tools/jobqueue.py"), "check", str(self.ws), *args],
+                              capture_output=True, text=True)
+
+    def jobs(self):
+        import _data as d
+        return d.read_json(self.ws / "data" / "queue.json", {"jobs": []})["jobs"]
+
+    def test_a_senior_title_under_a_staff_rule_stops_and_shows_both(self):
+        r = self.cli("--file", self.posting("Senior Platform Engineer"))
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("STOP", r.stdout)
+        self.assertIn(r"seniority \b(staff)\b", r.stdout)
+        self.assertIn('"Senior Platform Engineer"', r.stdout)
+        self.assertEqual((self.jobs()[0]["state"], self.jobs()[0]["gate"]["result"]), ("needs-you", "stop"))
+
+    def test_a_title_with_no_level_asks_the_owner(self):
+        for title in ("Platform Engineer", "Member of Technical Staff", "Product Manager", ""):
+            r = self.cli("--file", self.posting(title))
+            self.assertEqual(r.returncode, 4, f"{title!r}: {r.stdout}{r.stderr}")
+            self.assertIn("ASK THE OWNER", r.stdout)
+        self.assertEqual(self.jobs(), [])
+
+    def test_a_stated_level_that_matches_passes(self):
+        r = self.cli("--file", self.posting("Staff Platform Engineer"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PASS", r.stdout)
+
+    def test_no_written_rules_asks(self):
+        (self.ws / "data" / "sources.json").unlink()
+        self.assertEqual(self.cli("--file", self.posting("Staff Platform Engineer")).returncode, 4)
+
+    def test_an_unstated_location_asks_and_a_stated_one_stops(self):
+        import _data as d
+        d.write_json_atomic(self.ws / "data" / "sources.json", {"filters": {"remote_only": True}})
+        self.assertEqual(self.cli("--file", self.posting("Staff Engineer")).returncode, 4)
+        r = self.cli("--file", self.posting("Staff Engineer", location="Springfield office"))
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("Springfield office", r.stdout)
+
+    def test_a_keyword_hit_quotes_the_posting(self):
+        import _data as d
+        d.write_json_atomic(self.ws / "data" / "sources.json", {"filters": {"exclude_keywords": ["weekend shifts"]}})
+        r = self.cli("--file", self.posting("Staff Engineer", text="We ship daily.\nWeekend shifts are required."))
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("Weekend shifts are required.", r.stdout)
+
+    def test_the_owner_override_lets_the_build_go_on_and_is_recorded(self):
+        import jobqueue
+        path = self.posting("Senior Platform Engineer")
+        self.cli("--file", path)
+        pid = self.jobs()[0]["posting_id"]
+        jobqueue.override(self.ws, pid, "The team lead says the level is open.", via_hub=True)
+        record = self.jobs()[0]["override"]
+        self.assertEqual((record["date"], record["reason"]),
+                         (date.today().isoformat(), "The team lead says the level is open."))
+        r = self.cli("--file", path)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("overridden by you on", r.stdout)
+        # A rule the override did not cover still stops.
+        import _data as d
+        d.write_json_atomic(self.ws / "data" / "sources.json",
+                            {"filters": dict(self.RULES, blocklist=["Acme"])})
+        self.assertEqual(self.cli("--file", path).returncode, 3)
+
+    def test_no_tool_or_prompt_can_override(self):
+        import jobqueue
+        self.cli("--file", self.posting("Senior Platform Engineer"))
+        pid = self.jobs()[0]["posting_id"]
+        with self.assertRaises(ValueError):
+            jobqueue.override(self.ws, pid, "reason")
+        with self.assertRaises(ValueError):
+            jobqueue.override(self.ws, pid, "  ", via_hub=True)
+        r = subprocess.run([sys.executable, str(REPO / "tools/jobqueue.py"), "override", str(self.ws), pid, "x"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("override", self.jobs()[0])
+
+    def test_a_stored_posting_is_checked_by_id(self):
+        import _data as d
+        d.append_jsonl(self.ws / "data" / "postings.jsonl",
+                       {"id": "greenhouse:acme:9", "company": "Acme", "title": "Senior Engineer", "text": "x"})
+        r = self.cli("greenhouse:acme:9")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(self.jobs()[0]["posting_id"], "greenhouse:acme:9")
+        self.assertEqual(self.cli("greenhouse:acme:404").returncode, 2)
 
 
 class Usage(unittest.TestCase):
@@ -375,6 +484,25 @@ class Server(unittest.TestCase):
         self.assertIn(self.token, body)
         self.assertIn("connect-src 'self'", body)
         self.assertNotIn("connect-src 'none'", body)
+
+    def test_the_owner_overrides_a_stop_from_the_hub(self):
+        import _data as d
+        import hub
+        import jobqueue
+        d.write_json_atomic(self.ws / "data" / "sources.json", {"filters": {"seniority": [r"\bstaff\b"]}})
+        path = self.ws / "data" / "posting.json"
+        path.write_text(json.dumps({"company": "Acme", "title": "Senior Engineer", "text": "x"}), encoding="utf-8")
+        pid = jobqueue.check(self.ws, path=path)["posting_id"]
+        row = next(r for r in hub.compute(self.ws)["queue"] if r["posting_id"] == pid)
+        self.assertIn('"Senior Engineer"', row["stop"][0])
+        body = {"slug": self.SLUG, "posting_id": pid, "action": "override"}
+        self.assertEqual(self.req("POST", "/api/queue", body, token=self.token)[0], 400)      # no reason
+        self.assertEqual(self.req("POST", "/api/queue", dict(body, reason="x"))[0], 403)      # no session token
+        status, _, _ = self.req("POST", "/api/queue", dict(body, reason="Level is open."), token=self.token)
+        self.assertEqual(status, 200)
+        self.assertEqual(jobqueue.check(self.ws, path=path)["result"], "pass")
+        row = next(r for r in hub.compute(self.ws)["queue"] if r["posting_id"] == pid)
+        self.assertEqual((row["stop"], row["override"]["reason"]), ([], "Level is open."))
 
     def test_apply_sheet_endpoint_refuses_unapproved_with_reason(self):
         status, body, _ = self.req("POST", "/api/apply", {"slug": self.SLUG, "posting_id": "greenhouse:d:4"},

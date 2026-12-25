@@ -195,14 +195,18 @@ def compute(ws, today=None):
             pinned.append(row)
     pinned.sort(key=lambda i: i["due"])
 
+    from jobqueue import uncovered
     rows = []
     for q in queue:
+        stopped = (q.get("gate") or {}).get("result") == "stop" and uncovered(q.get("override"), q["gate"]["hits"])
         slug = by_nn.get(q.get("nn"))
         rows.append({"nn": q.get("nn"), "posting_id": q.get("posting_id"), "company": q.get("company"),
                      "title": q.get("title"), "fit": q.get("fit"), "why": q.get("why"), "gaps": q.get("gaps") or [],
                      "status": _row_status(jobs[slug]["status"] if slug else None, q.get("state")),
                      "url": q.get("url") or q.get("posting_id"), "source": q.get("source"),
-                     "reasons": q.get("reasons") or []})
+                     "reasons": q.get("reasons") or [],
+                     "stop": [f'{h["rule"]} {h["setting"]}: "{h["text"]}"' for h in stopped or []],
+                     "override": q.get("override")})
     # Open decisions first, best fit first: a job not yet applied to (matched, needs-you, or a v1 folder
     # still `queued`) is waiting on the user. Everything else after, also by fit.
     rows.sort(key=lambda r: (r["status"] not in OPEN_DECISIONS, -(r["fit"] or 0)))
