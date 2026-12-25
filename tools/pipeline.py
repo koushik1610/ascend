@@ -11,6 +11,7 @@ here just reads what it wrote.
 
   python3 tools/pipeline.py log WS NN STATUS [--on DATE] [--note TEXT] [--contact NAME]
   python3 tools/pipeline.py overdue WS [--today DATE]
+  python3 tools/pipeline.py closes  WS [--today DATE]   # open packs by the posting's close date
   python3 tools/pipeline.py funnel  WS [--json]
   python3 tools/pipeline.py show    WS [NN]
   python3 tools/pipeline.py ingest  WS [--json]      # Ascend 2.0: classified mail → status changes
@@ -35,6 +36,9 @@ import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import close_date  # noqa: E402
 
 STATUSES = ["queued", "applied", "responded", "screen", "onsite", "offer", "rejected", "move-on"]
 # Days of silence after which each state wants a nudge. Mirrors the cadence table in
@@ -107,7 +111,7 @@ def parse_state(path):
 ALL_KEYS = ["status", "applied_on", "last_contact_on", "next_followup_due", "next_action",
             "referral_state", "referral_contact", "referral_fallback", "referral_asked_on",
             "referral_expires_on", "screen_booked_on", "screen_with", "screen_outcome",
-            "level_discussed", "comp_discussed", "work_sample", "offer_deadline"]
+            "level_discussed", "comp_discussed", "work_sample", "offer_deadline", "closes_on", "closes_kind"]
 
 
 def write_state(path, updates):
@@ -292,6 +296,83 @@ def cmd_overdue(ws, args):
         # future. "-3d late" read as a bug; say "in 3d".
         when = f"{late}d late" if late > 0 else ("due today" if late == 0 else f"in {-late}d")
         print(f"  {d}  {slug:<44} [{status}] {action}  ({when})")
+    return 0
+
+
+def _read_jsonl(path):
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
+
+
+def _read_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def open_closes(ws):
+    """(date | None, kind, slug, status) for every open pack. A date in the pack's state block wins,
+    then what the finder read from the posting. No readable date is a row with None, never a dropped row."""
+    queue = {j.get("nn"): j for j in _read_json(ws / "data" / "queue.json").get("jobs", []) if j.get("nn")}
+    seen = _read_json(ws / "data" / "postings-state.json")
+    texts = {p.get("id"): p.get("text") for p in _read_jsonl(ws / "data" / "postings.jsonl")}
+    import finder  # here only: it is the one place a job URL maps to a posting ID
+    rows = []
+    for job in job_dirs(ws):
+        log = job / "application-log.md"
+        st, url = parse_state(log), folder_job(job)[2]
+        status = st.get("status", "queued")
+        entry = queue.get(job.name.split("-", 1)[0], {})
+        if status == "queued" and entry.get("state") == "rejected":    # turned down in the queue
+            continue
+        if status in ("rejected", "move-on"):
+            continue
+        found = None
+        if st.get("closes_on"):
+            try:
+                kind = "floor" if st.get("closes_kind") == "floor" else "firm"
+                found = (str(_today(st["closes_on"])), kind)
+            except ValueError:
+                pass
+        else:
+            pid = entry.get("posting_id") or finder.ats_id(url)
+            if "close_date" in seen.get(pid, {}):
+                found = seen[pid]["close_date"] and (seen[pid]["close_date"], seen[pid].get("close_kind"))
+            else:                       # stored before the finder read close dates
+                found = close_date.parse(texts.get(pid))
+        rows.append((found[0] if found else None, found[1] if found else None, job.name, status))
+    return sorted(rows, key=lambda r: (r[0] or "9999", r[2]))
+
+
+def cmd_closes(ws, args):
+    """Read-only: a passed date is reported and never changes a status."""
+    today = _today(args[1] if len(args) > 1 and args[0] == "--today" else None)
+    rows = open_closes(ws)
+    if not rows:
+        print("  no open packs.")
+        return 0
+    sections = {"Closing, soonest first": [], "Past their date (status unchanged, check the posting)": [],
+                "Date unknown": []}
+    for when, kind, slug, status in rows:
+        if not when:
+            sections["Date unknown"].append(f"  {'date unknown':<26}  {slug:<44} [{status}]")
+            continue
+        left = (_today(when) - today).days
+        note = f"in {left}d" if left > 0 else "today" if left == 0 else f"{-left}d ago"
+        if left < 0 and kind == "floor":
+            note += ", may still be open"
+        head = list(sections)[1 if left < 0 else 0]
+        sections[head].append(f"  {close_date.LABELS.get(kind, 'closes') + ' ' + when:<26}  {slug:<44} [{status}]  ({note})")
+    for head, lines in sections.items():
+        if lines:
+            print(head)
+            print("\n".join(lines))
     return 0
 
 
@@ -547,7 +628,7 @@ def main(argv):
         return die(f"workspace not found: {ws}")
     if "workspace" not in ws.parts:
         return die(f"refusing to operate outside a workspace/ directory: {ws}")
-    fn = {"log": cmd_log, "overdue": cmd_overdue, "funnel": cmd_funnel, "show": cmd_show,
+    fn = {"log": cmd_log, "overdue": cmd_overdue, "closes": cmd_closes, "funnel": cmd_funnel, "show": cmd_show,
           "ingest": cmd_ingest, "guard": cmd_guard}.get(cmd)
     if not fn:
         return die(f"unknown command {cmd!r}")

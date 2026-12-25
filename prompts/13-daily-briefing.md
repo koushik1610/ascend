@@ -43,6 +43,7 @@ Show progress against the weekly targets (e.g., "applications 1/3, referrals 0/2
 **Get the due list from the tool, not by reading every log yourself:**
 ```
 python3 tools/pipeline.py overdue workspace/<name>
+python3 tools/pipeline.py closes workspace/<name>
 ```
 It parses each job's STATE block and returns what is actually due, including any **expired referral**
 (a referral gate with no clock costs applications). Two runs of this brief now produce the same list,

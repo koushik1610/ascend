@@ -19,6 +19,7 @@ remain, plus a green CI run on the remote + a demo GIF._
 | **Feature update 3** (Nov 2026) | Hidden text removed from postings and mail before the model sees it, posting dates used for freshness, a PDF text-layer check, a language gate, and recurring gaps counted across the queue | [history/feature-update-3.md](docs/history/feature-update-3.md) |
 | **Feature update 4** (Nov 2026) | Keywords must be backed by a bullet, seniority scored in both directions, a cover-letter op, anchored five-dimension interview scoring, a drill ledger (`tools/drills.py`), and a same-day interview debrief | [history/feature-update-4.md](docs/history/feature-update-4.md) |
 | **Feature update 5** (Dec 2026) | A posting is checked against your hard rules before a pack is built: pass, stop, or ask you. Only you can override a stop, in the hub, with a date and a reason | [prompts/05-job-folders.md](prompts/05-job-folders.md) |
+| **Feature update 6** (Dec 2026) | A posting's close date is read and open packs are listed soonest first (`pipeline.py closes`). A passed date never changes a status, and "at least until" is shown as a floor, not a close | [tools/close_date.py](tools/close_date.py) |
 
 ### Changed: 2026-11-08 the sample run is now a software engineer
 - **`examples/sample-run/` rebuilt** for the same fictional Jordan Rivera as a Senior Software
