@@ -32,6 +32,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import _data as d  # noqa: E402
 import _untrusted  # noqa: E402
+import close_date  # noqa: E402
 from _paths import PathOutsideWorkspace, resolve_out  # noqa: E402
 
 ENDPOINTS = {
@@ -83,6 +84,23 @@ def role_text(text):
     return (text or "")[m.start():] if m else (text or "")
 
 
+def _plain(s, findings=None):
+    """The whole posting as plain text, hidden content removed. See clean()."""
+    s = html.unescape(s or "")
+    s, f = _untrusted.clean_untrusted(s, is_html=True)
+    if findings is not None:
+        findings.extend(f)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"\s+", " ", html.unescape(s)).strip()
+
+
+def _closes(raw):
+    """close_date and close_kind, read from the WHOLE posting: clean() drops the opening and cuts the
+    end, and a closing date usually sits in one of them. Always both keys, so "none" is recorded too."""
+    found = close_date.parse(_plain(raw))
+    return {"close_date": found and found[0], "close_kind": found and found[1]}
+
+
 def clean(s, limit=TEXT_LIMIT, findings=None):
     """Board HTML -> plain text, with hidden content REMOVED rather than laundered.
 
@@ -93,12 +111,7 @@ def clean(s, limit=TEXT_LIMIT, findings=None):
     (a smuggled run is one invisible character per letter, so trimming first lets it keep eating
     the budget). See tools/_untrusted.py.
     """
-    s = html.unescape(s or "")
-    s, f = _untrusted.clean_untrusted(s, is_html=True)
-    if findings is not None:
-        findings.extend(f)
-    s = re.sub(r"<[^>]+>", " ", s)
-    return role_text(re.sub(r"\s+", " ", html.unescape(s)).strip())[:limit]
+    return role_text(_plain(s, findings))[:limit]
 
 
 def _money(v):
@@ -144,7 +157,9 @@ def _posted(*values):
 
 
 def normalize(ats, slug, company, j):
+    raw = ""
     if ats == "greenhouse":
+        raw = j.get("content")
         loc = (j.get("location") or {}).get("name", "")
         p = dict(native=j["id"], title=j.get("title", ""), location=loc, remote=_remote_from_text(loc),
                  url=j.get("absolute_url"), apply_url=f"https://job-boards.greenhouse.io/{slug}/jobs/{j['id']}",
@@ -152,6 +167,7 @@ def normalize(ats, slug, company, j):
                  comp_min=None, comp_max=None,
                  posted_on=_posted(j.get("first_published"), j.get("updated_at")))
     elif ats == "ashby":
+        raw = j.get("descriptionPlain")
         comp = next((c for c in (j.get("compensation") or {}).get("summaryComponents", []) or []
                      if c.get("compensationType") == "Salary"), {})
         # workplaceType first: Ashby sets isRemote on hybrid jobs too.
@@ -168,12 +184,14 @@ def normalize(ats, slug, company, j):
         loc = (j.get("categories") or {}).get("location", "")
         sal = j.get("salaryRange") or {}
         text = " ".join([j.get("descriptionPlain", "")] + [l.get("content", "") for l in j.get("lists", []) or []])
+        raw = f"{text} {j.get('additionalPlain') or ''}"
         p = dict(native=j["id"], title=j.get("text", ""), location=loc,
                  remote=True if wp == "remote" else False if wp in ("onsite", "on-site", "hybrid") else _remote_from_text(loc),
                  url=j.get("hostedUrl"), apply_url=j.get("applyUrl") or j.get("hostedUrl"), text=clean(text),
                  comp_min=_money(sal.get("min")), comp_max=_money(sal.get("max")),
                  posted_on=_posted(j.get("createdAt")))
     elif ats == "workable":
+        raw = j.get("description")
         loc = ", ".join(x for x in (j.get("city"), j.get("country")) if x)
         p = dict(native=j["shortcode"], title=j.get("title", ""), location=loc,
                  remote=bool(j["telecommuting"]) if "telecommuting" in j else _remote_from_text(loc),
@@ -191,7 +209,7 @@ def normalize(ats, slug, company, j):
     else:
         raise ValueError(f"unknown ats {ats!r}")
     native = p.pop("native")
-    p.update(id=f"{ats}:{slug}:{native}", ats=ats, company=company or slug,
+    p.update(_closes(raw), id=f"{ats}:{slug}:{native}", ats=ats, company=company or slug,
              text_hash=hashlib.sha1((p["title"] + "\n" + p["text"]).encode()).hexdigest())
     return p
 
@@ -253,12 +271,13 @@ def _merge(dd, results, state, out, today):
             except (KeyError, TypeError, ValueError):
                 continue
             current.add(p["id"])
+            closes = {k: p[k] for k in ("close_date", "close_kind")}     # re-read each run: boards extend dates
             if p["id"] in state:
-                state[p["id"]].update(last_seen=today, closed=False)
+                state[p["id"]].update(closes, last_seen=today, closed=False)
                 out["seen"] += 1
             else:
                 d.append_jsonl(dd / "postings.jsonl", dict(p, first_seen=today))
-                state[p["id"]] = {"first_seen": today, "last_seen": today, "closed": False}
+                state[p["id"]] = {"first_seen": today, "last_seen": today, "closed": False, **closes}
                 out["new"] += 1
         if raw and not current:         # every job failed to read: the ATS changed its format, not the board
             out["failed"].append(where)
@@ -328,9 +347,10 @@ def _add_rows(dd, rows, source, state, known, polled, today, out):
              "remote": r["remote"] if isinstance(r.get("remote"), bool) else _remote_from_text(loc),
              "comp_min": _money(r.get("comp_min")), "comp_max": _money(r.get("comp_max")), "url": url,
              "apply_url": r.get("apply_url") or url, "text": text, "first_seen": today,
-             "text_hash": hashlib.sha1((r["title"] + "\n" + text).encode()).hexdigest()}
+             "text_hash": hashlib.sha1((r["title"] + "\n" + text).encode()).hexdigest(), **_closes(r.get("text"))}
         d.append_jsonl(dd / "postings.jsonl", p)
-        state[p["id"]] = {"first_seen": today, "last_seen": today, "closed": closed}
+        state[p["id"]] = {"first_seen": today, "last_seen": today, "closed": closed,
+                          "close_date": p["close_date"], "close_kind": p["close_kind"]}
         known |= {url, p["id"]}
         out["added"] += 1
 
