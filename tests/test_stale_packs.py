@@ -80,7 +80,7 @@ class Base(unittest.TestCase):
         r = self.run_tool()
         self.assertEqual(r.returncode, 0, r.stderr)
         out, head = {}, None
-        for line in r.stdout.splitlines():
+        for line in r.stdout.splitlines()[:-1]:        # the last line is the count
             if line.startswith("  "):
                 slug, _, rest = line.strip().partition("  ")
                 out[head][slug] = rest.strip()
@@ -94,7 +94,7 @@ class Report(Base):
     def test_unchanged_master_lists_none(self):
         r = self.run_tool()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "No stale packs. 3 open pack(s) checked.")
+        self.assertEqual(r.stdout.strip(), "No stale packs. 3 of 3 open pack(s) compared, 0 could not be fully checked.")
 
     def test_one_changed_bullet_lists_exactly_the_citing_packs(self):
         self.master(MASTER.replace("9 a week\n  to 2", "9 a week\n  to 1"))
@@ -135,11 +135,27 @@ class Report(Base):
         self.assertEqual(got, {"04-merged": "E2, E3", "05-no-resume": "no resume.md",
                                "06-no-log": "no master entry IDs in a DELTA LOG"})
 
+    def last_line(self):
+        return self.run_tool().stdout.strip().splitlines()[-1]
+
+    def test_all_cannot_tell_does_not_read_as_clean(self):
+        for slug in ("01-acme-bakery", "02-acme-cafe", "03-acme-deli"):
+            self.pack(slug, "# Sam Example\n- A bullet with no record of what it came from.\n")
+        self.assertEqual(self.last_line(),
+                         "Not a clean result: 0 of 3 open pack(s) compared, 3 could not be fully checked.")
+        self.assertNotIn("No stale", self.run_tool().stdout)
+
+    def test_the_last_line_counts_unchecked_packs_beside_stale_ones(self):
+        self.pack("04-no-resume", None)
+        self.master(MASTER.replace("9 a week\n  to 2", "9 a week\n  to 1"))
+        self.assertEqual(self.last_line(),
+                         "Not a clean result: 3 of 4 open pack(s) compared, 1 could not be fully checked.")
+
     def test_closed_packs_are_left_out(self):
         self.pack("01-acme-bakery", resume("E1", [f"{E1} *(E1)*"]), status="rejected")
         self.pack("03-acme-deli", resume("E1", [f"{E1} *(E1)*"]), status="move-on")
         self.master(MASTER.replace("9 a week\n  to 2", "9 a week\n  to 1"))
-        self.assertIn("No stale packs. 1 open pack(s) checked.", self.run_tool().stdout)
+        self.assertIn("No stale packs. 1 of 1 open pack(s) compared, 0 could not be fully checked.", self.run_tool().stdout)
 
     def test_the_tool_changes_no_file(self):
         self.master(MASTER.replace("9 a week\n  to 2", "9 a week\n  to 1"))

@@ -174,10 +174,11 @@ def main(argv):
     declared = lint.parse_master_ids(master, prefixes)
     wordings = master_wordings(master_text, prefixes)
 
-    stale, unknown, total = [], [], 0
+    stale, unknown, total, unchecked = [], [], 0, 0
     for job, *_ in pipeline.open_packs(ws):
         total += 1
         changed, gone, cannot = check_pack(job, declared, wordings, prefixes)
+        unchecked += bool(cannot)
         parts = [f"{label}: {', '.join(ids)}" for label, ids in (("differs", changed), ("gone", gone)) if ids]
         if parts:
             if cannot:
@@ -192,8 +193,9 @@ def main(argv):
             print(head)
             for slug, detail in rows:
                 print(f"  {slug:<44}  {detail}")
-    if not stale:
-        print(f"No stale packs. {total} open pack(s) checked.")
+    # Always the last line. A pack with any entry it could not check is not counted as compared.
+    verdict = "Not a clean result: " if unchecked else "" if stale else "No stale packs. "
+    print(f"{verdict}{total - unchecked} of {total} open pack(s) compared, {unchecked} could not be fully checked.")
     return 0
 
 
