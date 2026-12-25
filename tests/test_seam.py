@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -434,7 +435,8 @@ class Mail(unittest.TestCase):
         dd = self.ws / "data"
         d.append_jsonl(dd / "mail.jsonl", {"msg_id": "m2", "from": "talent@neweco.example",
                                            "subject": "Neweco: Availability Request", "body_excerpt": "",
-                                           "date": "2026-10-16T10:00:00Z"})
+                                           # Recent: ingest stops retrying mail older than pipeline.RETRY_DAYS.
+                                           "date": f"{date.today().isoformat()}T10:00:00Z"})
         tool = [sys.executable, str(REPO / "tools" / "pipeline.py"), "ingest", str(self.ws), "--json"]
         subprocess.run([sys.executable, str(REPO / "tools" / "classify.py"), "run", str(self.ws)], capture_output=True)
         self.assertEqual(json.loads(subprocess.run(tool, capture_output=True, text=True).stdout)["unmatched"], 1)
