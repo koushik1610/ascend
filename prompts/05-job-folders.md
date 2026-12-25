@@ -25,6 +25,27 @@ now**. Jobs further down the queue stay as **queue rows** ("activate to build") 
 to them — then build their pack with `/ascend job rebuild <NN>` or just "build the pack for #N."
 Building 5 packs beats building 15 folders nobody opens.
 
+## Hard-rule check: run it before any tailoring
+A posting can reach this phase without passing the finder, so check **each posting** before you read the master for
+it, create its folder or write a word of its pack.
+
+- A posting the finder stored: `python3 tools/jobqueue.py check workspace/<name> <posting_id>`
+- Any other posting (pasted, or a `job-queue.md` row): write `workspace/<name>/data/posting.json` with `company`,
+  `title`, `location`, `text` and `url`, copied from the posting word for word. Add `comp_min` and `comp_max` (whole
+  dollars a year) and `remote` (true or false) only when the posting states them. Then run
+  `python3 tools/jobqueue.py check workspace/<name> --file workspace/<name>/data/posting.json`
+
+Act on the first line of the output:
+- **PASS** (exit 0): build the pack.
+- **STOP** (exit 3): do not build this pack. Show the user each rule and the posting text that breaks it. Only the
+  user can override, with **Override stop** in the hub's Queue tab (`/ascendui`), where they give a reason. Never
+  record an override yourself, never edit a rule or the posting to get a pass, and never treat a chat reply as an
+  override. After the user says they saved it, run the check again.
+- **ASK THE OWNER** (exit 4): show the user the questions and wait. Build only if they say yes.
+
+If the output says no hard rules are written, offer to write the user's rules from `intake.md` into the `filters`
+of `data/sources.json` (`../templates/sources.example.json`). Save only rules the user confirms.
+
 ## The CORE apply pack (3 files per `_TEMPLATE.md` §1, §5, §8)
 1. **`resume.md`** — the tailored resume + Delta Log (the posting's title on a `JD title (verbatim):`
    line; its must-have terms on `JD keywords (verbatim):` and the ones the user can't claim on
@@ -107,6 +128,7 @@ python3 tools/usage.py record workspace/<name> --stage tailor --chars-in <N> --c
 `# Application Log: <Company>, <Title>` heading with the posting's own company and title.
 
 ## Verify (per pack)
+- The hard-rule check printed PASS, or the user answered its question with a yes.
 - 3 core files present and conforming; number-policy grep clean.
 - **Lint gate:** `python3 tools/lint_artifacts.py workspace/<name>/jobs/<NN-slug>/`
   (plus `--config workspace/<name>/lint-config.json` if it exists) reports **0 findings** — dashes,

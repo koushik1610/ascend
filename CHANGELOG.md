@@ -18,6 +18,7 @@ remain, plus a green CI run on the remote + a demo GIF._
 | **Ascend 2.0** (Oct 2026, beta) | Find, apply, track: a daily zero-token sync of public job boards and Gmail, scoring, an apply sheet you submit from, and the hub dashboard. Three engines (A deterministic, B agent, C connector) | [docs/automation.md](docs/automation.md), [design](docs/history/v2-design.md), [plan](docs/history/v2-plan.md), [readiness](docs/history/v2-readiness.md) |
 | **Feature update 3** (Nov 2026) | Hidden text removed from postings and mail before the model sees it, posting dates used for freshness, a PDF text-layer check, a language gate, and recurring gaps counted across the queue | [history/feature-update-3.md](docs/history/feature-update-3.md) |
 | **Feature update 4** (Nov 2026) | Keywords must be backed by a bullet, seniority scored in both directions, a cover-letter op, anchored five-dimension interview scoring, a drill ledger (`tools/drills.py`), and a same-day interview debrief | [history/feature-update-4.md](docs/history/feature-update-4.md) |
+| **Feature update 5** (Dec 2026) | A posting is checked against your hard rules before a pack is built: pass, stop, or ask you. Only you can override a stop, in the hub, with a date and a reason | [prompts/05-job-folders.md](prompts/05-job-folders.md) |
 
 ### Changed: 2026-11-08 the sample run is now a software engineer
 - **`examples/sample-run/` rebuilt** for the same fictional Jordan Rivera as a Senior Software

@@ -74,8 +74,9 @@ fenced as beta · ④ smoke harness + CI green **on the remote** · ⑤ no dead 
 > and for (b) an anti-author profile (no résumé or non-tech field) that also stress-tests the new
 > v0.6/0.7 mechanisms (lint gate, lock state, bullet rubric) for n=1 overfitting.
 
-> **SCOPE FREEZE (2026-07-02, per council):** until runs (b) and (c) are signed off, the only work
-> that ships is defect fixes those runs surface. No new features, no new prompts, no new ops.
+> **Scope:** the owner lifted the 2026-07-02 scope freeze on 2026-12-24. New work can ship. Runs (b) and (c)
+> still gate the 1.0 tag.
+>
 > **Post-launch success signal** (so v1.0 can fail informatively): within 60 days of going public,
 > at least one person who isn't the author completes a run and files an issue/discussion about it.
 

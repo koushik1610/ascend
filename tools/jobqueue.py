@@ -6,6 +6,8 @@
   python3 tools/jobqueue.py score WS --file SCORES.json             # [{"posting_id", "fit", "why", "gaps": [..]}]
   python3 tools/jobqueue.py gaps WS [--floor 3]        # which gap recurs across the scored queue
   python3 tools/jobqueue.py set-state WS POSTING_ID STATE
+  python3 tools/jobqueue.py check WS POSTING_ID                       # hard rules, before Phase 5 tailors
+  python3 tools/jobqueue.py check WS --file POSTING.json              # a posting the finder never stored
   python3 tools/jobqueue.py link WS POSTING_ID NN                     # after Phase 5 builds the job's folder
   python3 tools/jobqueue.py sync WS                                   # bring v1 job folders into the queue
   python3 tools/jobqueue.py show WS POSTING_ID                        # what Phase 5 needs for an approved job
@@ -13,6 +15,9 @@
 
 Named jobqueue, not queue: a tools/queue.py would shadow the standard library module that
 concurrent.futures and http.server import.
+
+`check` exits 0 (pass), 3 (stop) or 4 (ask the owner). Only the owner overrides a stop, with the button in
+the hub's Queue tab: there is no command for it.
 
 `candidates` is where the scoring stage's token budget is set: each survivor is trimmed to the fields a
 fit judgement needs and the first 1,500 characters of the posting.
@@ -319,6 +324,106 @@ def set_state(ws, posting_id, state, via_hub=False, **fields):
     return entry
 
 
+def _gate_entry(jobs, posting_id, company, title):
+    return next((j for j in jobs if j.get("posting_id") == posting_id), None) or \
+        next((j for j in jobs if _same_role(j.get("company"), j.get("title"), company, title,
+                                            j.get("posting_id"), posting_id)), None)
+
+
+def uncovered(entry_override, hits):
+    """The hits the owner's override does not cover."""
+    seen = [(h.get("rule"), h.get("text")) for h in (entry_override or {}).get("hits", [])]
+    return [h for h in hits if (h["rule"], h["text"]) not in seen]
+
+
+def check(ws, posting_id=None, path=None):
+    """One posting against the hard rules, before a pack is built. A stop is written to its queue entry (made
+    if needed), so the owner sees it in the hub and can override it there."""
+    import hashlib
+    import pipeline
+    from finder import ats_id, board_names, company_of
+    from prefilter import gate
+    ws = Path(ws)
+    dd = d.data_dir(ws)
+    if path:
+        post = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(post, dict) or not str(post.get("company") or "").strip():
+            raise ValueError("the posting file is a JSON object with at least company, title and text")
+        for key in ("title", "location", "text", "url"):
+            post[key] = str(post.get(key) or "")
+        company = post["company"] = str(post["company"])
+        for key in ("comp_min", "comp_max"):
+            if post.get(key) is not None and not isinstance(post[key], int):
+                raise ValueError(f"{key} is a whole number of dollars a year, or null")
+        role = f"{company}|{post['title']}".lower()
+        posting_id = ats_id(post["url"]) or "manual:" + hashlib.sha1(role.encode()).hexdigest()[:12]
+    else:
+        post = next((p for p in d.read_jsonl(dd / "postings.jsonl") if p.get("id") == posting_id), None)
+        if post is None or not post.get("text"):
+            raise ValueError(f"no stored posting text for {posting_id}: use check WS --file POSTING.json")
+        company = company_of(post, board_names(ws))
+    filters = d.read_json(dd / "sources.json", {}).get("filters", {})
+    applied = [(rco, rtitle) for _, rco, rtitle, _ in pipeline._applied_records(ws)]
+    out = gate(post, filters, applied)
+    out.update(posting_id=posting_id, company=company, title=post.get("title"))
+
+    def change(q):
+        jobs = q.setdefault("jobs", [])
+        entry = _gate_entry(jobs, posting_id, company, post.get("title"))
+        if entry is None:
+            if out["result"] != "stop":
+                return
+            entry = {"posting_id": posting_id, "company": company, "title": post.get("title"),
+                     "url": post.get("url"), "apply_url": post.get("apply_url") or post.get("url"),
+                     "state": "needs-you"}
+            jobs.append(entry)
+        entry["gate"] = {"result": out["result"], "hits": out["hits"],
+                         "checked_at": datetime.now().isoformat(timespec="seconds")}
+        given = entry.get("override")
+        if out["result"] == "stop" and given and not uncovered(given, out["hits"]):
+            out["result"] = "ask" if out["questions"] else "pass"
+            out["override"] = given
+    d.update_json(dd / "queue.json", {"jobs": []}, change)
+    return out
+
+
+def check_report(out):
+    """The check's result as text: each broken rule beside the posting text that breaks it."""
+    word = {"pass": "PASS", "stop": "STOP", "ask": "ASK THE OWNER"}[out["result"]]
+    lines = [f"{word}: {out['company']}, {out['title']!r} ({out['posting_id']})"]
+    given = out.get("override")
+    if given:
+        lines.append(f"  overridden by you on {given['date']}: {given['reason']}")
+    for h in out["hits"]:
+        lines.append(f"  rule: {h['rule']} {h['setting']}")
+        lines.append(f'  posting says: "{h["text"]}"')
+    lines += [f"  question: {q}" for q in out["questions"]] + [f"  note: {n}" for n in out["notes"]]
+    if out["result"] == "stop":
+        lines.append("  Do not build the pack. Only you can override this, in the hub's Queue tab.")
+    return "\n".join(lines)
+
+
+def override(ws, posting_id, reason, via_hub=False):
+    """The owner's decision to build despite a stop, with its date and reason. Only the hub's server passes
+    via_hub: no command, tool or prompt records one."""
+    if not via_hub:
+        raise ValueError("an override is your own click in the hub's Queue tab")
+    reason = " ".join(str(reason or "").split())[:WHY_MAX]
+    if not reason:
+        raise ValueError("an override needs a reason")
+
+    def change(q):
+        entry = next((j for j in q.get("jobs", []) if j.get("posting_id") == posting_id), None)
+        if entry is None:
+            raise KeyError(posting_id)
+        stopped = entry.get("gate") or {}
+        if stopped.get("result") != "stop":
+            raise ValueError("this job has no stop to override")
+        entry["override"] = {"date": date.today().isoformat(), "reason": reason, "hits": stopped["hits"]}
+        return dict(entry)
+    return d.update_json(d.data_dir(ws) / "queue.json", {"jobs": []}, change)
+
+
 def recurring_gaps(ws, floor=3):
     """Which gap shows up across the scored queue, counted from gaps already on disk.
 
@@ -357,11 +462,16 @@ def recurring_gaps(ws, floor=3):
 
 
 def main(argv):
-    if len(argv) < 3 or argv[1] not in ("candidates", "score", "set-state", "link", "sync", "show", "list", "gaps"):
+    if len(argv) < 3 or argv[1] not in ("candidates", "score", "set-state", "link", "sync", "show", "list", "gaps",
+                                  "check"):
         print(__doc__, file=sys.stderr)
         return 2
     cmd, ws, args = argv[1], argv[2], argv[3:]
     try:
+        if cmd == "check":
+            out = check(ws, path=_opt(args, "--file")) if "--file" in args else check(ws, args[0])
+            print(check_report(out))
+            return {"pass": 0, "stop": 3, "ask": 4}[out["result"]]
         if cmd == "candidates":
             out = candidates(ws, int(_opt(args, "--limit", 25)))
         elif cmd == "list":
