@@ -316,23 +316,29 @@ def _read_json(path):
         return {}
 
 
-def open_closes(ws):
-    """(date | None, kind, slug, status) for every open pack. A date in the pack's state block wins,
-    then what the finder read from the posting. No readable date is a row with None, never a dropped row."""
+def open_packs(ws):
+    """(job folder, state, queue entry, status) for every open pack: not rejected or moved on."""
     queue = {j.get("nn"): j for j in _read_json(ws / "data" / "queue.json").get("jobs", []) if j.get("nn")}
-    seen = _read_json(ws / "data" / "postings-state.json")
-    texts = {p.get("id"): p.get("text") for p in _read_jsonl(ws / "data" / "postings.jsonl")}
-    import finder  # here only: it is the one place a job URL maps to a posting ID
-    rows = []
     for job in job_dirs(ws):
-        log = job / "application-log.md"
-        st, url = parse_state(log), folder_job(job)[2]
+        st = parse_state(job / "application-log.md")
         status = st.get("status", "queued")
         entry = queue.get(job.name.split("-", 1)[0], {})
         if status == "queued" and entry.get("state") == "rejected":    # turned down in the queue
             continue
         if status in ("rejected", "move-on"):
             continue
+        yield job, st, entry, status
+
+
+def open_closes(ws):
+    """(date | None, kind, slug, status) for every open pack. A date in the pack's state block wins,
+    then what the finder read from the posting. No readable date is a row with None, never a dropped row."""
+    seen = _read_json(ws / "data" / "postings-state.json")
+    texts = {p.get("id"): p.get("text") for p in _read_jsonl(ws / "data" / "postings.jsonl")}
+    import finder  # here only: it is the one place a job URL maps to a posting ID
+    rows = []
+    for job, st, entry, status in open_packs(ws):
+        url = folder_job(job)[2]
         found = None
         if st.get("closes_on"):
             try:
