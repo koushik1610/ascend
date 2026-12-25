@@ -30,7 +30,7 @@ _GAP = (r"(?:[\s:,]|\b(?:date|is|on|of|by|the|will be|midnight|end of day|"
 _FLOOR = (r"(?:at least (?:until|through|till)|(?:until|through|till) at least|"
           r"(?:no(?:t)? (?:close )?(?:earlier than|before)))")
 _FIRM = (r"(?:applications? (?:for this (?:role|position|job) )?(?:will )?(?:close[sd]?|closing|(?:are |is )?due)|"
-         r"(?:posting|position|job|role) (?:will )?close[sd]?|closing date|application deadline|"
+         r"(?:posting|position|job|role) (?:will )?close[sd]?|clos(?:e|ing) date|application deadline|"
          r"deadline (?:to apply|for applications?)|apply (?:by|before|no later than)|"
          r"(?:accept(?:ed|ing) applications|applications? (?:will be |are )?accepted|open) (?:until|through))")
 

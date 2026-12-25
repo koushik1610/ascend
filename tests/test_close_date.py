@@ -40,8 +40,12 @@ class Parse(unittest.TestCase):
                            ("The posting will close no earlier than\nMarch 3, 2027", "floor")):
             self.assertEqual(close_date.parse(text), ("2027-03-03", kind), text)
 
+    def test_the_phrase_close_date(self):
+        for text in ("Anticipated Position Close Date: January 4, 2027", "Position Close Date: 2027-01-04"):
+            self.assertEqual(close_date.parse(text), ("2027-01-04", "firm"), text)
+
     def test_nothing_is_guessed(self):
-        for text in ("", "Open until the position is filled.", "Apply by 03/04/2027.",
+        for text in ("", "Position Close Date: 01/04/27","Open until the position is filled.", "Apply by 03/04/2027.",
                      "Applications close March 3.", "Apply by February 30, 2027.",
                      "Founded on March 3, 2017, we ship routers.", "at least 5 years of experience"):
             self.assertIsNone(close_date.parse(text), text)
