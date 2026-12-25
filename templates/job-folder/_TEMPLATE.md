@@ -143,6 +143,8 @@ shared prep.
   work_sample: none         # none|building|ready
   offer_deadline:           # YYYY-MM-DD, set by `log <NN> offer --deadline`. The one date
                             # `overdue` reports BEFORE it passes.
+  closes_on:                # YYYY-MM-DD the posting closes, if it says. Overrides what the finder read.
+  closes_kind:              # firm|floor. floor = "at least until": the posting can stay open past it.
   ```
 
   **These five fields are a chain, not five independent facts.** `level_discussed` and `comp_discussed`
