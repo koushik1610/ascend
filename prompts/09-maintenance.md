@@ -53,6 +53,12 @@ Write the digest to `workspace/<name>/retro-digest.md` and link it from the navi
 ## 6. Refresh the navigator
 Re-run Phase 7 so `start-here.html` reflects the new queue, statuses, deadlines, and the funnel.
 
+## 7. Packs the master has moved past
+After the master résumé changes, run `python3 tools/stale_packs.py workspace/<name>`. It compares each open
+pack's copy of a selected bullet with the master's current wording for the same entry ID, and lists the packs as
+**stale** or **cannot tell**. It reports only. Show the user the list and ask which packs to rebuild. Never treat
+a **cannot tell** pack as current: open it and compare it with the master.
+
 ## Verify & checkpoint
 - No application status was lost in the refresh.
 - New job links carry honest link-status; no fabricated postings.
